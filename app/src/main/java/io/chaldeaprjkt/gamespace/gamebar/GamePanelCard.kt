@@ -1681,6 +1681,7 @@ fun QuickStartAppIcon(
     onLaunched: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val painter = rememberDrawablePainter(appInfo.icon)
     val haptic = LocalHapticFeedback.current
     Box(
@@ -1689,8 +1690,7 @@ fun QuickStartAppIcon(
             .clip(CircleShape)
             .combinedClickable(
                 onClick = {
-                    launchAppInFreeformMode(appInfo.packageName)
-                    onLaunched()
+                    if (launchAppInFreeformMode(context, appInfo.packageName)) onLaunched()
                 },
                 onLongClick = onLongPress?.let { callback ->
                     {
@@ -1709,8 +1709,24 @@ fun QuickStartAppIcon(
     }
 }
 
-fun launchAppInFreeformMode(packageName: String) {
-    FreeformLauncher.launch(packageName)
+private fun launchAppInFreeformMode(context: Context, packageName: String): Boolean {
+    val intent = context.packageManager.getLaunchIntentForPackage(packageName)
+    if (intent != null) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val options = ActivityOptions.makeBasic().apply {
+            launchWindowingMode = WindowConfiguration.WINDOWING_MODE_FREEFORM
+        }
+        try {
+            context.startActivity(intent, options.toBundle())
+            return true
+        } catch (e: ActivityNotFoundException) {
+            // The shortcut can outlive an app update or removal.
+        } catch (e: SecurityException) {
+            android.util.Log.w("GameSpace", "Cannot open $packageName in a window", e)
+        }
+    }
+    Toast.makeText(context, R.string.gamebar_launch_failed, Toast.LENGTH_SHORT).show()
+    return false
 }
 
 @Composable
@@ -2204,6 +2220,7 @@ fun MusicPlayerCard(
     modifier: Modifier = Modifier,
     onDismissPanel: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
     val trackTitle by remember { musicController.trackTitle }
@@ -2376,8 +2393,7 @@ fun MusicPlayerCard(
                         ) {
                             val pkg = activePackage
                             if (!pkg.isNullOrBlank()) {
-                                launchAppInFreeformMode(pkg)
-                                onDismissPanel()
+                                if (launchAppInFreeformMode(context, pkg)) onDismissPanel()
                             } else {
                                 musicController.togglePlayPause()
                             }

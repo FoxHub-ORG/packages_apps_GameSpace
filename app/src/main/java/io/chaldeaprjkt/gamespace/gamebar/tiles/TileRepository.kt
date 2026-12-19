@@ -15,7 +15,9 @@
  */
 package io.chaldeaprjkt.gamespace.gamebar.tiles
 
-import com.android.internal.memory.AxMemoryManager
+import android.app.ActivityManager
+import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
+import android.os.UserHandle
 import android.content.Context
 import android.content.Intent
 import android.os.Handler
@@ -40,6 +42,11 @@ import io.chaldeaprjkt.gamespace.data.SystemSettings
 import java.util.concurrent.Executor
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 interface TileAction {
     val id: String
@@ -110,6 +117,36 @@ class TileRepository @Inject constructor(
     private val appSettings: AppSettings,
     private val systemSettings: SystemSettings,
 ) {
+    private var cleanupJob: Job? = null
+
+    private fun clearCachedApps() {
+        if (cleanupJob?.isActive == true) return
+        cleanupJob = CoroutineScope(Dispatchers.Main.immediate).launch {
+            val message = withContext(Dispatchers.IO) {
+                val am = context.getSystemService(ActivityManager::class.java)
+                try {
+                    // A visible game or media player may also own a cached helper process.
+                    // Skip the whole UID when any of its processes is still in use.
+                    val cached = am.runningAppProcesses.orEmpty()
+                        .filter { UserHandle.getUserId(it.uid) == UserHandle.myUserId() &&
+                            UserHandle.isApp(it.uid) }
+                        .groupBy { it.uid }
+                        .values.filter { group -> group.all { it.importance >= IMPORTANCE_CACHED } }
+                        .flatten()
+                        .flatMap { it.pkgList.orEmpty().asList() }
+                        .distinct()
+                    cached.forEach { am.killBackgroundProcesses(it) }
+                    if (cached.isEmpty()) R.string.gamebar_no_cached_apps
+                    else R.string.gamebar_cleanup_requested
+                } catch (e: SecurityException) {
+                    android.util.Log.w("GameSpace", "Cannot clear cached apps", e)
+                    R.string.gamebar_cleanup_failed
+                }
+            }
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private lateinit var platform: AxPlatformClient
     private lateinit var defaultTiles: List<TileAction>
 
@@ -273,23 +310,7 @@ class TileRepository @Inject constructor(
                 id = "boost_memory",
                 label = context.getString(R.string.tile_boost_memory),
                 icon = R.drawable.materialsymbols_ic_speed_rounded_filled,
-                action = {
-                    val freedMb = try {
-                        AxMemoryManager.releaseMemory()
-                    } catch (_: Exception) {
-                        -1L
-                    }
-                    val msg = if (freedMb > 0) {
-                        "${context.getString(R.string.boost_memory)} (${freedMb}MB freed)"
-                    } else {
-                        context.getString(R.string.boost_memory)
-                    }
-                    Toast.makeText(
-                        context,
-                        msg,
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                },
+                action = ::clearCachedApps,
             )
         )
 

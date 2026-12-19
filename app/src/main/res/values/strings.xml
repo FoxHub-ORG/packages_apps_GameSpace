@@ -249,4 +249,8 @@
      <string name="music_player_enabled_summary">Show global media playback controls inside the floating sidebar</string>
      <string name="no_music_playing">No Music Playing</string>
      <string name="tap_to_play">Tap to start playing</string>
+    <string name="gamebar_launch_failed">Couldn’t open this app in a window</string>
+    <string name="gamebar_no_cached_apps">No cached apps to clear</string>
+    <string name="gamebar_cleanup_requested">Requested cleanup of cached apps</string>
+    <string name="gamebar_cleanup_failed">Couldn’t clear cached apps</string>
 </resources>
