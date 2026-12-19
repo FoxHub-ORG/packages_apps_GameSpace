@@ -23,17 +23,16 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.content.SharedPreferences
 import android.util.Log
 import android.view.WindowManager
 import com.android.axion.platform.AxPlatformClient
 import dagger.hilt.android.AndroidEntryPoint
 import com.google.gson.Gson
-import androidx.preference.PreferenceManager
 import io.chaldeaprjkt.gamespace.data.AppSettings
 import io.chaldeaprjkt.gamespace.data.GameSession
 import io.chaldeaprjkt.gamespace.data.SystemSettings
@@ -41,6 +40,7 @@ import io.chaldeaprjkt.gamespace.gamebar.brightness.BrightnessInteractor
 import io.chaldeaprjkt.gamespace.gamebar.fps.FpsInteractor
 import io.chaldeaprjkt.gamespace.gamebar.mapper.MapperController
 import io.chaldeaprjkt.gamespace.gamebar.tiles.TileRepository
+import io.chaldeaprjkt.gamespace.gamebar.tiles.ToggleableTile
 import io.chaldeaprjkt.gamespace.utils.GameModeUtils
 import io.chaldeaprjkt.gamespace.utils.ScreenUtils
 import javax.inject.Inject
@@ -60,17 +60,44 @@ class SessionService : Hilt_SessionService() {
     @Inject lateinit var gson: Gson
 
     private var currentPackage: String? = null
-    private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == AppSettings.KEY_3SCREENSHOT_DISABLE && currentPackage != null) {
-            ThreeFingerStateService.notifyChanged(this)
-        }
-    }
-
     private lateinit var gameManager: GameManager
     private lateinit var sidebar: GameSidebar
     private lateinit var mapperController: MapperController
     private lateinit var platform: AxPlatformClient
-    private lateinit var refreshRateLock: RefreshRateLock
+    private lateinit var crosshairController: CrosshairController
+    private lateinit var musicController: MusicController
+
+    private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key != null && (
+            key.endsWith(AppSettings.KEY_CROSSHAIR_ENABLED) ||
+            key.endsWith(AppSettings.KEY_CROSSHAIR_STYLE) ||
+            key.endsWith(AppSettings.KEY_CROSSHAIR_SIZE) ||
+            key.endsWith(AppSettings.KEY_CROSSHAIR_COLOR) ||
+            key.endsWith(AppSettings.KEY_CROSSHAIR_OPACITY) ||
+            key.endsWith(AppSettings.KEY_CROSSHAIR_OFFSET_X) ||
+            key.endsWith(AppSettings.KEY_CROSSHAIR_OFFSET_Y)
+        )) {
+            crosshairController.updateState()
+        }
+
+        if (key != null && key.endsWith(AppSettings.KEY_MUSIC_PLAYER_ENABLED)) {
+            if (appSettings.musicPlayerEnabled) {
+                musicController.register()
+            } else {
+                musicController.unregister()
+                // Force state reset so card hides when disabled
+                musicController.hasActiveMedia.value = false
+            }
+        }
+
+        if (key != null && key.endsWith(AppSettings.KEY_FPS_GRAPH_ENABLED)) {
+            if (appSettings.fpsGraphEnabled) {
+                fpsInteractor.start()
+            } else {
+                fpsInteractor.dispose()
+            }
+        }
+    }
 
     private var dndEnabledByUs = false
     private var previousDndFilter = NotificationManager.INTERRUPTION_FILTER_ALL
@@ -79,8 +106,6 @@ class SessionService : Hilt_SessionService() {
     override fun onCreate() {
         super.onCreate()
         Log.d(TAG, "SessionService created")
-        PreferenceManager.getDefaultSharedPreferences(this)
-            .registerOnSharedPreferenceChangeListener(preferenceListener)
 
         platform = AxPlatformClient.getInstance()
         platform.init(this)
@@ -93,10 +118,8 @@ class SessionService : Hilt_SessionService() {
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val mainHandler = Handler(Looper.getMainLooper())
 
-        refreshRateLock = RefreshRateLock(this, windowManager)
-        tileRepository.onRefreshRateLockChanged = { rate ->
-            if (currentPackage != null) refreshRateLock.apply(rate)
-        }
+        crosshairController = CrosshairController(this, windowManager, appSettings)
+        musicController = MusicController(this)
 
         mapperController = MapperController(
             context = this,
@@ -117,8 +140,8 @@ class SessionService : Hilt_SessionService() {
             gameModeUtils = gameModeUtils,
             settings = settings,
             tileRepository = tileRepository,
-            platform = platform,
             mapperController = mapperController,
+            musicController = musicController,
         )
         sidebar.onCreate()
     }
@@ -146,40 +169,55 @@ class SessionService : Hilt_SessionService() {
             Log.d(TAG, "Session already active for $packageName")
             return
         }
-        
+
         if (currentPackage != null) {
             stopGameSession()
         }
-        
+
         Log.i(TAG, "Starting game session for $packageName")
         currentPackage = packageName
-        ThreeFingerStateService.update(this, packageName)
-        
+
         session.unregister()
         session.register(packageName)
-        
+
         applyGameModeConfig(packageName)
-        
+
         applyAutoDnd()
 
-        refreshRateLock.apply(appSettings.refreshRateLock)
+        appSettings.activeGamePackage = packageName
+        val crosshairTile = tileRepository.allAvailableTiles.find { it.id == "crosshair" } as? ToggleableTile
+        crosshairTile?.state?.value = appSettings.crosshairEnabled
+
+        if (appSettings.musicPlayerEnabled) {
+            musicController.register()
+        }
+
+        appSettings.registerListener(preferenceListener)
+        crosshairController.updateState()
 
         sidebar.onGameStart(packageName)
 
         callListener.init()
+        if (appSettings.fpsGraphEnabled) {
+            fpsInteractor.start()
+        }
     }
 
     private fun stopGameSession() {
         Log.i(TAG, "Stopping game session")
 
+        appSettings.unregisterListener(preferenceListener)
+        appSettings.activeGamePackage = null
+        crosshairController.hideCrosshair()
+        musicController.unregister()
+
         sidebar.onGameLeave()
-        refreshRateLock.release()
         session.unregister()
         callListener.destroy()
+        fpsInteractor.dispose()
         restoreAutoDnd()
 
         currentPackage = null
-        ThreeFingerStateService.update(this, null)
     }
 
     private fun applyAutoDnd() {
@@ -204,9 +242,9 @@ class SessionService : Hilt_SessionService() {
     private fun applyGameModeConfig(app: String) {
         val userGame = settings.userGames.firstOrNull { it.packageName == app }
         val preferred = userGame?.mode ?: GameModeUtils.defaultPreferredMode
-        
+
         gameModeUtils.activeGame = userGame
-        
+
         val availableModes = gameManager.getAvailableGameModes(app)
         if (availableModes.contains(preferred)) {
             gameManager.setGameMode(app, preferred)
@@ -215,10 +253,8 @@ class SessionService : Hilt_SessionService() {
 
     override fun onDestroy() {
         Log.d(TAG, "SessionService destroyed")
-        PreferenceManager.getDefaultSharedPreferences(this)
-            .unregisterOnSharedPreferenceChangeListener(preferenceListener)
         stopGameSession()
-        tileRepository.onRefreshRateLockChanged = null
+        callListener.release()
         tileRepository.dispose()
         gameModeUtils.unbind()
         danmakuService.destroy()

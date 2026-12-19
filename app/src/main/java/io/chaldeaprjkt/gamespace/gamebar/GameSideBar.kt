@@ -24,12 +24,12 @@ import android.content.*
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.os.Bundle
 import android.os.Handler
 import android.os.Process
 import android.os.UserHandle
 import android.provider.Settings
 import android.view.*
+import android.widget.FrameLayout
 import android.window.TaskFpsCallback
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.OnBackPressedDispatcherOwner
@@ -53,7 +53,6 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.*
 import com.android.axion.compose.lifecycle.repeatWhenAttached
-import com.android.axion.platform.AxPlatformClient
 import io.chaldeaprjkt.gamespace.BuildFlags
 import io.chaldeaprjkt.gamespace.R
 import io.chaldeaprjkt.gamespace.data.AppSettings
@@ -78,8 +77,8 @@ class GameSidebar(
     private val gameModeUtils: GameModeUtils,
     private val settings: SystemSettings,
     private val tileRepository: TileRepository,
-    private val platform: AxPlatformClient,
     private val mapperController: MapperController,
+    private val musicController: MusicController,
 ) {
     private val gameBarLayoutParam = createGameBarLayoutParam()
     private val panelLayoutParam = createPanelLayoutParam()
@@ -100,6 +99,18 @@ class GameSidebar(
 
     private val noOpBackDispatcherOwner = object : OnBackPressedDispatcherOwner {
         override val onBackPressedDispatcher = OnBackPressedDispatcher()
+        private val reg = LifecycleRegistry(this).apply {
+            currentState = Lifecycle.State.RESUMED
+        }
+        override val lifecycle: Lifecycle get() = reg
+    }
+
+    private val panelBackDispatcherOwner = object : OnBackPressedDispatcherOwner {
+        override val onBackPressedDispatcher = OnBackPressedDispatcher {
+            if (!panelDismissing.value) {
+                requestDismissPanel()
+            }
+        }
         private val reg = LifecycleRegistry(this).apply {
             currentState = Lifecycle.State.RESUMED
         }
@@ -129,10 +140,6 @@ class GameSidebar(
         }
     }
 
-    private val recordingListener = object : AxPlatformClient.Listener() {
-        override fun onStateChanged(key: String, state: Bundle) {}
-    }
-
     fun onCreate() {
         gameBarView = ComposeView(context).apply {
             repeatWhenAttached {
@@ -157,7 +164,13 @@ class GameSidebar(
                                 onShowPanel = { handler.post { showPanel() } },
                                 onMapControls = { handler.post { enterMapperEdit() } },
                                 onToggleLock = {
-                                    setGestureLock(!isLockedState.value)
+                                    isLockedState.value = !isLockedState.value
+                                    Settings.Secure.putIntForUser(
+                                        context.contentResolver,
+                                        "ax_gaming_gesture_lock",
+                                        if (isLockedState.value) 1 else 0,
+                                        UserHandle.USER_CURRENT
+                                    )
                                     scheduleIdle()
                                 },
                                 onToggleFps = {
@@ -218,7 +231,6 @@ class GameSidebar(
         if (BuildFlags.MAPPER_ENABLED) {
             mapperController.onGameStart(packageName)
         }
-        platform.addListener(recordingListener)
         handler.post {
             if (!::gameBarView.isInitialized) return@post
             runCatching {
@@ -233,23 +245,18 @@ class GameSidebar(
 
     fun onGameLeave() {
         mapperController.onGameLeave()
-        platform.removeListener(recordingListener)
         stopFpsTracking()
         shouldClose = true
-        setGestureLock(false)
-        handler.removeCallbacksAndMessages(null)
-        forceRemovePanel()
-        runCatching { wm.removeViewImmediate(gameBarView) }
-    }
-
-    fun setGestureLock(value: Boolean) {
-        isLockedState.value = value
+        isLockedState.value = false
         Settings.Secure.putIntForUser(
             context.contentResolver,
             "ax_gaming_gesture_lock",
-            if (value) 1 else 0,
+            0,
             UserHandle.USER_CURRENT
         )
+        handler.removeCallbacksAndMessages(null)
+        forceRemovePanel()
+        runCatching { wm.removeViewImmediate(gameBarView) }
     }
 
     fun onConfigurationChanged(newConfig: Configuration) {
@@ -270,31 +277,46 @@ class GameSidebar(
         if (panelShowing) return
         panelShowing = true
         panelDismissing.value = false
+        setPanelFocusable(false)
         handler.removeCallbacks(idleRunnable)
         isIdleState.value = false
 
         tileRepository.refreshPlatformStates()
-        fpsInteractor.start()
         brightnessInteractor.start()
 
         val pv = createPanelView()
         panelView = pv
 
         try {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
-            Process.setThreadGroupAndCpuset(Process.myTid(), Process.THREAD_GROUP_SYSTEM)
-            Process.setProcessGroup(Process.myPid(), Process.THREAD_GROUP_SYSTEM)
+            Process.setThreadGroupAndCpuset(Process.myPid(), Process.THREAD_GROUP_TOP_APP)
+            Process.setProcessGroup(Process.myPid(), Process.THREAD_GROUP_TOP_APP)
             wm.addView(pv, panelLayoutParam)
             gameBarView.visibility = View.GONE
         } catch (_: Exception) {
             brightnessInteractor.dispose()
-            fpsInteractor.dispose()
             panelShowing = false
         }
     }
 
     private fun requestDismissPanel() {
+        setPanelFocusable(false)
         panelDismissing.value = true
+    }
+
+    private fun setPanelFocusable(focusable: Boolean) {
+        val newFlags = if (focusable) {
+            panelLayoutParam.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        } else {
+            panelLayoutParam.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+        if (panelLayoutParam.flags != newFlags) {
+            panelLayoutParam.flags = newFlags
+            panelView?.let { pv ->
+                if (pv.isAttachedToWindow) {
+                    runCatching { wm.updateViewLayout(pv, panelLayoutParam) }
+                }
+            }
+        }
     }
 
     private fun removePanelAndRestoreCircle() {
@@ -302,16 +324,14 @@ class GameSidebar(
         panelShowing = false
 
         brightnessInteractor.dispose()
-        fpsInteractor.dispose()
 
         panelView?.let { pv ->
             runCatching { wm.removeViewImmediate(pv) }
             panelView = null
         }
         runCatching {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-            Process.setThreadGroupAndCpuset(Process.myTid(), Process.THREAD_GROUP_BACKGROUND)
-            Process.setProcessGroup(Process.myPid(), Process.THREAD_GROUP_BACKGROUND)
+            Process.setThreadGroupAndCpuset(Process.myPid(), 9)
+            Process.setProcessGroup(Process.myPid(), 9)
         }
 
         if (!shouldClose) {
@@ -326,7 +346,6 @@ class GameSidebar(
         panelDismissing.value = true
 
         brightnessInteractor.dispose()
-        fpsInteractor.dispose()
 
         panelView?.let { pv ->
             runCatching { wm.removeViewImmediate(pv) }
@@ -335,17 +354,43 @@ class GameSidebar(
         if (::gameBarView.isInitialized) gameBarView.visibility = View.VISIBLE
     }
 
-    private fun createPanelView(): ComposeView {
-        return ComposeView(context).apply {
+    private fun createPanelView(): View {
+        val composeView = ComposeView(context)
+        return object : FrameLayout(context) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                        panelBackDispatcherOwner.onBackPressedDispatcher.onBackPressed()
+                    }
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            addView(
+                composeView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
             repeatWhenAttached {
                 repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-                    setContent {
-                        MaterialExpressiveTheme(
-                            colorScheme = dynamicDarkColorScheme(context),
-                            motionScheme = MotionScheme.expressive(),
+                    composeView.setViewCompositionStrategy(
+                        ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
+                    )
+                    composeView.setContent {
+                        CompositionLocalProvider(
+                            LocalOnBackPressedDispatcherOwner provides panelBackDispatcherOwner,
                         ) {
-                            PanelContent()
+                            MaterialExpressiveTheme(
+                                colorScheme = dynamicDarkColorScheme(context),
+                                motionScheme = MotionScheme.expressive(),
+                            ) {
+                                PanelContent()
+                            }
                         }
                     }
                 }
@@ -438,12 +483,10 @@ class GameSidebar(
                         scaleY = panelScale
                         transformOrigin = TransformOrigin(transformOriginX, transformOriginY)
                     }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {}
             ) {
                 GamePanelCard(
+                    appSettings = appSettings,
+                    musicController = musicController,
                     interactor = brightnessInteractor,
                     fpsInteractor = fpsInteractor,
                     apps = apps,
@@ -451,6 +494,9 @@ class GameSidebar(
                     systemSettings = settings,
                     tileRepository = tileRepository,
                     maxHeight = panelMaxHeight,
+                    dockedOnLeft = circleOnLeft,
+                    onDismissPanel = { if (!dismissing) requestDismissPanel() },
+                    onFocusableChanged = { setPanelFocusable(it) },
                 )
             }
         }
@@ -513,7 +559,6 @@ class GameSidebar(
         runCatching { wm.updateViewLayout(gameBarView, gameBarLayoutParam) }
         showFpsState.value = appSettings.showFps
         updateFpsTracking()
-        setGestureLock(appSettings.lockGesture)
         scheduleIdle()
     }
 

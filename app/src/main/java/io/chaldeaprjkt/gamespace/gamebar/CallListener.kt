@@ -17,23 +17,25 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 @file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
 
 package io.chaldeaprjkt.gamespace.gamebar
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import android.media.AudioSystem
 import android.net.Uri
 import android.provider.ContactsContract
 import android.telecom.TelecomManager
-import android.telephony.PhoneStateListener 
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.animation.*
@@ -41,6 +43,8 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
@@ -58,39 +62,54 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.android.axion.compose.lifecycle.repeatWhenAttached
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.scopes.ServiceScoped
 import io.chaldeaprjkt.gamespace.R
 import io.chaldeaprjkt.gamespace.data.AppSettings
+import com.android.axion.compose.lifecycle.repeatWhenAttached
 import io.chaldeaprjkt.gamespace.utils.dp as extDp
 import javax.inject.Inject
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.*
 
 @ServiceScoped
 class CallListener @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val appSettings: AppSettings,
+    private val appSettings: AppSettings
 ) {
     private val audioManager = context.getSystemService(AudioManager::class.java)!!
     private val telephonyManager = context.getSystemService(TelephonyManager::class.java)!!
     private val telecomManager = context.getSystemService(TelecomManager::class.java)!!
     private val windowManager = context.getSystemService(WindowManager::class.java)!!
 
-    private val callsMode get() = appSettings.callsMode
-    private val callOverlayEnabled get() = appSettings.callOverlayEnabled
+    private val callsMode: Int
+        get() = appSettings.callsMode
+    private val callOverlayEnabled: Boolean
+        get() = appSettings.callOverlayEnabled
 
-    private var previousAudioMode = audioManager.mode
+    private var isGameActive = false
+    private var isCallbackRegistered = false
+    private var pendingInGameAnswer = false
+    private var speakerForcedByUs = false
 
     private var ringerOverlay: ComposeView? = null
     private var isOverlayShowing = false
 
-    @Suppress("DEPRECATION")
     private val phoneStateListener = object : PhoneStateListener() {
-        override fun onCallStateChanged(state: Int, incomingNumber: String?) {
-            val number = incomingNumber.orEmpty()
+        override fun onCallStateChanged(state: Int, incomingNumber: String) {
+            if (isGameActive && state == TelephonyManager.CALL_STATE_RINGING && callOverlayEnabled) {
+                showRingerOverlay(incomingNumber)
+            }
+        }
+    }
+
+    private val telephonyCallback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+        override fun onCallStateChanged(state: Int) {
             when (state) {
-                TelephonyManager.CALL_STATE_RINGING -> handleIncomingCall(number)
+                TelephonyManager.CALL_STATE_RINGING -> {
+                    if (isGameActive) {
+                        handleIncomingCall()
+                    }
+                }
                 TelephonyManager.CALL_STATE_OFFHOOK -> handleOffhookState()
                 TelephonyManager.CALL_STATE_IDLE -> handleIdleState()
             }
@@ -98,105 +117,112 @@ class CallListener @Inject constructor(
     }
 
     fun init() {
-        previousAudioMode = audioManager.mode
-        @Suppress("DEPRECATION")
-        telephonyManager.listen(
-            phoneStateListener,
-            PhoneStateListener.LISTEN_CALL_STATE
-        )
+        isGameActive = true
+        if (!isCallbackRegistered) {
+            telephonyManager.registerTelephonyCallback(context.mainExecutor, telephonyCallback)
+            isCallbackRegistered = true
+        }
+        telephonyManager.listen(phoneStateListener, PhoneStateListener.LISTEN_CALL_STATE)
     }
 
     fun destroy() {
-        @Suppress("DEPRECATION")
-        telephonyManager.listen(
-            phoneStateListener,
-            PhoneStateListener.LISTEN_NONE
-        )
+        isGameActive = false
+        pendingInGameAnswer = false
         dismissRingerOverlay(immediate = true)
+        telephonyManager.listen(phoneStateListener, PhoneStateListener.LISTEN_NONE)
+        if (!speakerForcedByUs && isCallbackRegistered) {
+            telephonyManager.unregisterTelephonyCallback(telephonyCallback)
+            isCallbackRegistered = false
+        }
     }
 
-    private fun handleIncomingCall(incomingNumber: String) {
-        val displayName = lookupContactName(incomingNumber).ifEmpty { incomingNumber }
+    fun release() {
+        isGameActive = false
+        pendingInGameAnswer = false
+        clearSpeakerOverride()
+        dismissRingerOverlay(immediate = true)
+        telephonyManager.listen(phoneStateListener, PhoneStateListener.LISTEN_NONE)
+        if (isCallbackRegistered) {
+            telephonyManager.unregisterTelephonyCallback(telephonyCallback)
+            isCallbackRegistered = false
+        }
+    }
 
+    private fun handleIncomingCall() {
         when (callsMode) {
             1 -> {
+                pendingInGameAnswer = true
                 telecomManager.acceptRingingCall()
                 Toast.makeText(
                     context,
-                    context.getString(R.string.in_game_calls_received_number, displayName),
+                    context.getString(R.string.in_game_calls_received_number, ""),
                     Toast.LENGTH_SHORT
                 ).show()
-                return
             }
             2 -> {
                 telecomManager.endCall()
                 Toast.makeText(
                     context,
-                    context.getString(R.string.in_game_calls_rejected_number, displayName),
+                    context.getString(R.string.in_game_calls_rejected_number, ""),
                     Toast.LENGTH_SHORT
                 ).show()
-                return
             }
-        }
-
-        if (callOverlayEnabled) {
-            showRingerOverlay(incomingNumber)
         }
     }
 
     private fun handleOffhookState() {
         dismissRingerOverlay()
 
-        if (callsMode == 0 || callsMode == 2) return
+        val answeredInGame = pendingInGameAnswer
+        pendingInGameAnswer = false
+        if (!answeredInGame) return
 
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         if (isHeadsetPluggedIn()) {
-            audioManager.isSpeakerphoneOn = false
-            AudioSystem.setForceUse(AudioSystem.FOR_COMMUNICATION, AudioSystem.FORCE_NONE)
-        } else {
-            audioManager.isSpeakerphoneOn = true
-            AudioSystem.setForceUse(AudioSystem.FOR_COMMUNICATION, AudioSystem.FORCE_SPEAKER)
+            clearSpeakerOverride()
+            return
+        }
+
+        val speakerDevice = audioManager.availableCommunicationDevices
+            .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+        if (speakerDevice != null && audioManager.setCommunicationDevice(speakerDevice)) {
+            speakerForcedByUs = true
         }
     }
 
     private fun handleIdleState() {
+        pendingInGameAnswer = false
         dismissRingerOverlay()
+        clearSpeakerOverride()
 
-        if (callsMode == 0 || callsMode == 2) return
+        if (!isGameActive && isCallbackRegistered) {
+            telephonyManager.unregisterTelephonyCallback(telephonyCallback)
+            isCallbackRegistered = false
+        }
+    }
 
-        audioManager.mode = previousAudioMode
-        AudioSystem.setForceUse(AudioSystem.FOR_COMMUNICATION, AudioSystem.FORCE_NONE)
+    private fun clearSpeakerOverride() {
+        if (!speakerForcedByUs) return
+        speakerForcedByUs = false
+        audioManager.clearCommunicationDevice()
     }
 
     private fun isHeadsetPluggedIn(): Boolean {
-        val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS) ?: return false
         return devices.any {
             it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
                     it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_BROADCAST ||
+                    it.type == AudioDeviceInfo.TYPE_HEARING_AID
         }
     }
 
-    private fun lookupContactName(phoneNumber: String): String {
-        if (phoneNumber.isBlank()) return ""
-        val uri = Uri.withAppendedPath(
-            ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-            Uri.encode(phoneNumber)
-        )
-        return try {
-            context.contentResolver.query(
-                uri,
-                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
-                null, null, null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0).orEmpty() else ""
-            } ?: ""
-        } catch (_: SecurityException) {
-            ""
-        }
-    }
-
-    private fun showRingerOverlay(incomingNumber: String) {
+    fun showRingerOverlay(incomingNumber: String) {
         if (isOverlayShowing) return
 
         val sidebarX = appSettings.x
@@ -214,11 +240,15 @@ class CallListener @Inject constructor(
                 Gravity.TOP or Gravity.END
             else
                 Gravity.TOP or Gravity.START
+
             x = 1
             y = appSettings.y - 71.extDp
+
+
         }
 
         val callerPhoto = loadContactPhoto(context, incomingNumber)
+        val callerName = loadContactName(context, incomingNumber)
 
         ringerOverlay = ComposeView(context).apply {
             repeatWhenAttached {
@@ -228,16 +258,16 @@ class CallListener @Inject constructor(
                     )
                     setContent {
                         val isDark = isSystemInDarkTheme()
-                        val scheme = if (isDark) dynamicDarkColorScheme(context)
-                                     else dynamicLightColorScheme(context)
+                        val scheme = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
                         MaterialExpressiveTheme(
                             colorScheme = scheme,
                             motionScheme = MotionScheme.expressive(),
                         ) {
                             CallOverlay(
+                                callerName = callerName,
                                 onAccept = {
+                                    pendingInGameAnswer = true
                                     telecomManager.acceptRingingCall()
-                                    handleOffhookState()
                                     dismissRingerOverlay()
                                 },
                                 onReject = {
@@ -246,55 +276,120 @@ class CallListener @Inject constructor(
                                 },
                                 onDismiss = { dismissRingerOverlay() },
                                 alignRight = sidebarX < 0,
-                                onDismissAnimation = {
-                                    delay(0)
-                                },
-                                callerPhoto = callerPhoto,
+                                onDismissAnimation = { dismissRingerOverlay() },
+                                callerPhoto = callerPhoto
                             )
                         }
                     }
                 }
             }
         }
-        windowManager.addView(ringerOverlay, layoutParams)
-        isOverlayShowing = true
+
+        try {
+            windowManager.addView(ringerOverlay, layoutParams)
+            isOverlayShowing = true
+        } catch (e: Exception) {
+            e.printStackTrace()
+            isOverlayShowing = false
+        }
     }
 
     private fun dismissRingerOverlay(immediate: Boolean = false) {
-        val overlay = ringerOverlay ?: return
-        try {
-            windowManager.removeView(overlay)
-        } catch (_: IllegalArgumentException) {
-
+        ringerOverlay?.let { overlay ->
+            try {
+                if (overlay.isAttachedToWindow) {
+                    if (immediate) {
+                        windowManager.removeViewImmediate(overlay)
+                    } else {
+                        overlay.postDelayed({
+                            try {
+                                windowManager.removeViewImmediate(overlay)
+                            } catch (_: Exception) { }
+                        }, 300)
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            } finally {
+                ringerOverlay = null
+                isOverlayShowing = false
+            }
         }
-        ringerOverlay = null
-        isOverlayShowing = false
     }
 
-    private fun loadContactPhoto(context: Context, phoneNumber: String): ImageBitmap? {
-        if (phoneNumber.isBlank()) return null
+    fun loadContactPhoto(context: Context, phoneNumber: String): ImageBitmap? {
         val resolver = context.contentResolver
         val uri = Uri.withAppendedPath(
             ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
             Uri.encode(phoneNumber)
         )
-        return try {
-            resolver.query(uri, arrayOf(ContactsContract.PhoneLookup.PHOTO_URI), null, null, null)
-                ?.use { cursor ->
-                    if (!cursor.moveToFirst()) return null
-                    val photoUri = cursor.getString(0) ?: return null
-                    resolver.openInputStream(Uri.parse(photoUri))?.use { stream ->
-                        BitmapFactory.decodeStream(stream)?.asImageBitmap()
-                    }
+
+        resolver.query(uri, arrayOf(ContactsContract.PhoneLookup.PHOTO_URI), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val photoUri = cursor.getString(0) ?: return null
+                resolver.openInputStream(Uri.parse(photoUri))?.use { stream ->
+                    return BitmapFactory.decodeStream(stream)?.asImageBitmap()
                 }
-        } catch (_: SecurityException) {
-            null
+            }
         }
+        return null
+    }
+
+    fun loadContactName(context: Context, phoneNumber: String): String {
+        val resolver = context.contentResolver
+        val uri = Uri.withAppendedPath(
+            ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+            Uri.encode(phoneNumber)
+        )
+
+        resolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val displayName = cursor.getString(0)
+                if (!displayName.isNullOrBlank()) {
+                    return displayName
+                }
+            }
+        }
+        return phoneNumber
+    }
+}
+
+@Composable
+fun CallerTextCard(
+    callerName: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .shadow(6.dp, CircleShape)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f), CircleShape)
+            .widthIn(max = 180.dp)
+            .padding(horizontal = 22.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = callerName,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = "Incoming Call...",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
+        )
     }
 }
 
 @Composable
 fun CallOverlay(
+    callerName: String,
     onAccept: () -> Unit,
     onReject: () -> Unit,
     onDismiss: () -> Unit,
@@ -382,7 +477,14 @@ fun CallOverlay(
         }
     }
 
-    Box(
+    val enterTransition = remember(alignRight) {
+        slideInHorizontally(animationSpec = spring(stiffness = Spring.StiffnessLow)) { if (alignRight) it else -it } + fadeIn()
+    }
+    val exitTransition = remember(alignRight) {
+        slideOutHorizontally(animationSpec = spring(stiffness = Spring.StiffnessLow)) { if (alignRight) it else -it } + fadeOut()
+    }
+
+    Row(
         modifier = Modifier
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .graphicsLayer(
@@ -390,14 +492,25 @@ fun CallOverlay(
                 scaleY = scale,
                 alpha = fadeAlpha
             ),
-        contentAlignment = if (alignRight) Alignment.TopEnd else Alignment.TopStart
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (alignRight) {
+            AnimatedVisibility(
+                visible = isVisible && !isDismissing,
+                enter = enterTransition,
+                exit = exitTransition
+            ) {
+                CallerTextCard(callerName = callerName)
+            }
+        }
+
         Column(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.95f))
                 .padding(12.dp)
                 .shadow(8.dp, CircleShape)
         ) {
@@ -488,6 +601,16 @@ fun CallOverlay(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
                 )
+            }
+        }
+
+        if (!alignRight) {
+            AnimatedVisibility(
+                visible = isVisible && !isDismissing,
+                enter = enterTransition,
+                exit = exitTransition
+            ) {
+                CallerTextCard(callerName = callerName)
             }
         }
     }

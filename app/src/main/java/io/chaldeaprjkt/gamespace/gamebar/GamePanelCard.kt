@@ -19,27 +19,35 @@ package io.chaldeaprjkt.gamespace.gamebar
 
 import android.app.*
 import android.content.*
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.drawable.*
 import android.net.Uri
 import android.os.BatteryManager
-import android.os.UserHandle
+import android.os.SystemClock
 import android.provider.Settings
-import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
 import com.android.settingslib.display.BrightnessUtils.*
 import androidx.collection.LruCache
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.*
+import androidx.palette.graphics.Palette
 import androidx.compose.*
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.*
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.pager.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
@@ -49,7 +57,10 @@ import androidx.compose.material.icons.filled.ElectricBolt
 import androidx.compose.material.icons.filled.EnergySavingsLeaf
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -60,6 +71,7 @@ import androidx.compose.ui.graphics.painter.*
 import androidx.compose.ui.hapticfeedback.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.*
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.painterResource
@@ -70,6 +82,7 @@ import androidx.compose.ui.unit.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.input.pointer.*
 import io.chaldeaprjkt.gamespace.R
+import io.chaldeaprjkt.gamespace.data.AppSettings
 import io.chaldeaprjkt.gamespace.data.SystemSettings
 import io.chaldeaprjkt.gamespace.gamebar.brightness.*
 import io.chaldeaprjkt.gamespace.gamebar.fps.*
@@ -87,10 +100,10 @@ import java.util.Locale
 
 private val RoundedTileShape = RoundedCornerShape(100f)
 
-private val TAG = "GamePanelCard"
-
 @Composable
 fun GamePanelCard(
+    appSettings: AppSettings,
+    musicController: MusicController,
     interactor: BrightnessInteractor,
     fpsInteractor: FpsInteractor,
     apps: List<AppInfo>,
@@ -98,52 +111,144 @@ fun GamePanelCard(
     systemSettings: SystemSettings,
     tileRepository: TileRepository,
     maxHeight: Dp = Dp.Unspecified,
+    dockedOnLeft: Boolean = true,
+    onDismissPanel: () -> Unit = {},
+    onFocusableChanged: (Boolean) -> Unit = {},
 ) {
-
-    val panelWidth = 300.dp
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
+    val panelWidth = minOf(300.dp, (screenWidthDp - 92.dp).coerceAtLeast(250.dp))
 
     val initialMode = remember {
         fromSystemGameMode(gameModeUtils.activeGame?.mode ?: GameManager.GAME_MODE_STANDARD)
     }
     var selectedMode by remember { mutableStateOf(initialMode) }
     var headerExpanded by remember { mutableStateOf(false) }
+    var isEditingApps by remember { mutableStateOf(false) }
+    LaunchedEffect(isEditingApps) {
+        onFocusableChanged(isEditingApps)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onFocusableChanged(false) }
+    }
+    var quickStartCsv by remember { mutableStateOf(appSettings.quickStartApps) }
+    var cardHeightPx by remember { mutableIntStateOf(0) }
+
+    val seededByPkg = remember(apps) { apps.associateBy { it.packageName } }
+    val currentApps = remember(quickStartCsv, seededByPkg) {
+        val pm = context.packageManager
+        quickStartCsv.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .mapNotNull { pkg ->
+                seededByPkg[pkg] ?: runCatching {
+                    val info = pm.getApplicationInfo(pkg, 0)
+                    AppInfo(
+                        name = pm.getApplicationLabel(info).toString(),
+                        icon = pm.getApplicationIcon(info),
+                        packageName = pkg,
+                    )
+                }.getOrNull()
+            }
+    }
 
     val time = rememberCurrentTime()
+    val rawCardHeightDp = with(density) { cardHeightPx.toDp() }
+    val animatedCardHeightDp by animateDpAsState(
+        targetValue = rawCardHeightDp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "quick_rail_height",
+    )
+    val cardHeightDp = if (cardHeightPx > 0) animatedCardHeightDp else Dp.Unspecified
+    val menuAlpha = (appSettings.menuOpacity / 100f).coerceIn(0.4f, 1f)
+    val panelContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = menuAlpha)
+    val showQuickStartSidebar = tileRepository.isQuickStartAppsVisible.value
 
-    Card(
-        modifier = Modifier
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
+    LaunchedEffect(showQuickStartSidebar) {
+        if (!showQuickStartSidebar && isEditingApps) {
+            isEditingApps = false
+        }
+    }
+
+    val sidebarContent = @Composable {
+        if (showQuickStartSidebar) {
+            QuickStartAppSidebar(
+                apps = currentApps,
+                targetHeight = cardHeightDp,
+                containerColor = panelContainerColor,
+                isEditingApps = isEditingApps,
+                onToggleEditApps = { isEditingApps = !isEditingApps },
+                onLongPressApp = { isEditingApps = true },
+                onAppLaunched = onDismissPanel,
             )
-            .width(panelWidth)
-            .wrapContentHeight(),
-        shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+        }
+    }
+
+    val mainCardContent = @Composable {
+        Card(
+            modifier = Modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+                .width(panelWidth)
+                .wrapContentHeight()
+                .onSizeChanged { cardHeightPx = it.height },
+            shape = RoundedCornerShape(16.dp),
+            elevation = CardDefaults.cardElevation(),
+            colors = CardDefaults.cardColors(containerColor = panelContainerColor)
+        ) {
+            GamePanelContent(
+                appSettings = appSettings,
+                musicController = musicController,
+                headerExpanded = headerExpanded,
+                onToggleExpand = { headerExpanded = !headerExpanded },
+                selectedMode = selectedMode,
+                onModeChange = { mode ->
+                    selectedMode = mode
+                    gameModeUtils.setActiveGameMode(systemSettings, mode.toSystemGameMode())
+                },
+                interactor = interactor,
+                fpsInteractor = fpsInteractor,
+                time = time,
+                tileRepository = tileRepository,
+                maxHeight = maxHeight,
+                isEditingApps = isEditingApps,
+                selectedQuickAppsCsv = quickStartCsv,
+                onQuickAppsChanged = { updatedCsv ->
+                    quickStartCsv = updatedCsv
+                    appSettings.quickStartApps = updatedCsv
+                },
+                onCloseEditApps = { isEditingApps = false },
+                onDismissPanel = onDismissPanel,
+            )
+        }
+    }
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        GamePanelContent(
-            apps = apps,
-            headerExpanded = headerExpanded,
-            onToggleExpand = { headerExpanded = !headerExpanded },
-            selectedMode = selectedMode,
-            onModeChange = { mode ->
-                selectedMode = mode
-                gameModeUtils.setActiveGameMode(systemSettings, mode.toSystemGameMode())
-            },
-            interactor = interactor,
-            fpsInteractor = fpsInteractor,
-            time = time,
-            tileRepository = tileRepository,
-            maxHeight = maxHeight,
-        )
+        if (dockedOnLeft) {
+            sidebarContent()
+            mainCardContent()
+        } else {
+            mainCardContent()
+            sidebarContent()
+        }
     }
 }
 
 @Composable
 fun GamePanelContent(
-    apps: List<AppInfo>,
+    appSettings: AppSettings,
+    musicController: MusicController,
     headerExpanded: Boolean,
     onToggleExpand: () -> Unit,
     selectedMode: GameMode,
@@ -153,13 +258,33 @@ fun GamePanelContent(
     time: String,
     tileRepository: TileRepository,
     maxHeight: Dp = Dp.Unspecified,
+    isEditingApps: Boolean = false,
+    selectedQuickAppsCsv: String = "",
+    onQuickAppsChanged: (String) -> Unit = {},
+    onCloseEditApps: () -> Unit = {},
+    onDismissPanel: () -> Unit = {},
 ) {
     var isEditing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isEditingApps) {
+        if (isEditingApps) isEditing = false
+    }
 
     val scrollState = rememberScrollState()
 
     val resolvedMaxHeight = if (maxHeight != Dp.Unspecified) maxHeight else {
         (LocalConfiguration.current.screenHeightDp - 64).dp
+    }
+
+    if (isEditingApps) {
+        QuickStartAppsEditPanel(
+            selectedCsv = selectedQuickAppsCsv,
+            activeGamePackage = appSettings.activeGamePackage,
+            maxHeight = resolvedMaxHeight,
+            onSelectionChanged = onQuickAppsChanged,
+            onClose = onCloseEditApps,
+        )
+        return
     }
 
     Column(
@@ -183,8 +308,11 @@ fun GamePanelContent(
                 tileRepository = tileRepository
             )
 
-            if (apps.isEmpty() == false) {
-                QuickStartAppSidebar(apps = apps)
+            if (tileRepository.isMusicPlayerVisible.value) {
+                MusicPlayerCard(
+                    musicController = musicController,
+                    onDismissPanel = onDismissPanel,
+                )
             }
 
             PanelContent(
@@ -194,6 +322,19 @@ fun GamePanelContent(
                 onEditClick = { isEditing = true },
                 modifier = Modifier.fillMaxWidth()
             )
+
+            val crosshairTile = tileRepository.allAvailableTiles.find { it.id == "crosshair" }
+            val crosshairEnabled = crosshairTile?.observeEnabled()?.value ?: appSettings.crosshairEnabled
+
+            LaunchedEffect(crosshairEnabled) {
+                if (crosshairEnabled) {
+                    scrollState.animateScrollTo(scrollState.maxValue)
+                }
+            }
+
+            if (crosshairEnabled) {
+                CrosshairSettingsCard(appSettings = appSettings)
+            }
         } else {
             TileEditPanel(
                 tileRepository = tileRepository,
@@ -236,6 +377,7 @@ fun PanelContent(
 
         HorizontalPager(
             state = pagerState,
+            pageSpacing = 10.dp,
             modifier = Modifier.fillMaxWidth(),
             key = { pageIndex -> "page_$pageIndex" }
         ) { pageIndex ->
@@ -245,6 +387,15 @@ fun PanelContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(168.dp)
+                    .graphicsLayer {
+                        val offset = (pagerState.currentPage - pageIndex) +
+                            pagerState.currentPageOffsetFraction
+                        val depth = kotlin.math.abs(offset).coerceIn(0f, 1f)
+                        scaleX = 1f - .045f * depth
+                        scaleY = 1f - .075f * depth
+                        translationY = 5.dp.toPx() * depth
+                        alpha = 1f - .32f * depth
+                    }
                     .padding(horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Top)
             ) {
@@ -276,10 +427,12 @@ fun PanelContent(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 repeat(pages.size) { index ->
-                    val isSelected = index == pagerState.currentPage
+                    val distance = kotlin.math.abs(pagerState.currentPage - index +
+                        pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+                    val isSelected = distance < .5f
                     Box(
                         modifier = Modifier
-                            .size(if (isSelected) 8.dp else 6.dp)
+                            .size(width = (18f - 12f * distance).dp, height = 6.dp)
                             .clip(CircleShape)
                             .background(
                                 if (isSelected)
@@ -432,7 +585,7 @@ private fun TopRowHeader(
 
 @Composable
 private fun InfoRow(
-    batteryInfo: BatteryInfo, 
+    batteryInfo: BatteryInfo,
     modeColor: Color,
     currentMode: GameMode) {
     Row(
@@ -504,6 +657,11 @@ fun TileEditPanel(
 
     var activeGridOffset by remember { mutableStateOf(Offset.Zero) }
 
+    BackHandler {
+        tileRepository.updateTileSelection(dragDropState.tileIds())
+        onClose()
+    }
+
     val localMaxHeight = (LocalConfiguration.current.screenHeightDp - 64).dp
 
     Column(
@@ -561,6 +719,18 @@ fun TileEditPanel(
                 title = stringResource(R.string.fps_graph),
                 checked = tileRepository.isFpsGraphVisible.value,
                 onCheckedChange = { tileRepository.setFpsGraphEnabled(it) }
+            )
+
+            SettingToggleRow(
+                title = stringResource(R.string.music_player_enabled_title),
+                checked = tileRepository.isMusicPlayerVisible.value,
+                onCheckedChange = { tileRepository.setMusicPlayerEnabled(it) }
+            )
+
+            SettingToggleRow(
+                title = stringResource(R.string.quick_start_apps_title),
+                checked = tileRepository.isQuickStartAppsVisible.value,
+                onCheckedChange = { tileRepository.setQuickStartAppsEnabled(it) }
             )
         }
 
@@ -991,7 +1161,7 @@ fun FpsGraph(
 ) {
     val fpsHistory by interactor.fpsHistory.collectAsState(initial = emptyList())
     val maxFps by interactor.dynamicMaxFps.collectAsState()
-    
+
     val graphData = remember(fpsHistory, maxFps) {
         if (fpsHistory.isNotEmpty()) {
             val minFps = fpsHistory.minOrNull() ?: 0f
@@ -1008,12 +1178,12 @@ fun FpsGraph(
             Triple(Triple(0f, 0f, 0f), 60f, Color.Gray)
         }
     }
-    
+
     val normalizedPoints = remember(fpsHistory, graphData.second) {
         val clampedMaxFps = graphData.second
         fpsHistory.map { fps -> (fps / clampedMaxFps).coerceIn(0f, 1f) }
     }
-    
+
     Box(
         modifier = modifier
             .height(50.dp)
@@ -1024,16 +1194,16 @@ fun FpsGraph(
                 val width = size.width
                 val height = size.height
                 val stepX = width / (normalizedPoints.size - 1)
-                
+
                 val path = Path().apply {
                     moveTo(0f, height)
-                    
+
                     lineTo(0f, height - (normalizedPoints[0] * height))
-                    
+
                     for (i in 1 until normalizedPoints.size) {
                         val currentX = i * stepX
                         val currentY = height - (normalizedPoints[i] * height)
-                        
+
                         if (i == 1) {
                             lineTo(currentX, currentY)
                         } else {
@@ -1041,15 +1211,15 @@ fun FpsGraph(
                             val prevY = height - (normalizedPoints[i - 1] * height)
                             val controlX = (prevX + currentX) / 2f
                             val controlY = (prevY + currentY) / 2f
-                            
+
                             quadraticBezierTo(controlX, controlY, currentX, currentY)
                         }
                     }
-                    
+
                     lineTo(width, height)
                     close()
                 }
-                
+
                 val gradient = Brush.verticalGradient(
                     colors = listOf(
                         graphData.third.copy(alpha = 0.6f),
@@ -1058,12 +1228,12 @@ fun FpsGraph(
                     startY = 0f,
                     endY = height
                 )
-                
+
                 drawPath(
                     path = path,
                     brush = gradient
                 )
-                
+
                 val linePath = Path().apply {
                     moveTo(0f, height - (normalizedPoints[0] * height))
                     for (i in 1 until normalizedPoints.size) {
@@ -1080,7 +1250,7 @@ fun FpsGraph(
                         }
                     }
                 }
-                
+
                 drawPath(
                     path = linePath,
                     color = graphData.third,
@@ -1088,7 +1258,7 @@ fun FpsGraph(
                 )
             }
         }
-        
+
         Row(
             modifier = Modifier
                 .align(Alignment.CenterStart)
@@ -1155,32 +1325,300 @@ fun GameModeSelector(
 }
 
 @Composable
-fun QuickStartAppSidebar(apps: List<AppInfo>) {
+fun QuickStartAppSidebar(
+    apps: List<AppInfo>,
+    targetHeight: Dp = Dp.Unspecified,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    isEditingApps: Boolean = false,
+    onToggleEditApps: () -> Unit = {},
+    onLongPressApp: () -> Unit = {},
+    onAppLaunched: () -> Unit = {},
+) {
     val scrollState = rememberScrollState()
-    val context = LocalContext.current
+    val hasApps = apps.isNotEmpty()
+    val useMatchedHeight = hasApps && targetHeight != Dp.Unspecified && targetHeight > 56.dp
+    val heightModifier = if (useMatchedHeight) {
+        Modifier.height(targetHeight)
+    } else {
+        Modifier.wrapContentHeight()
+    }
 
-    Box(
-        modifier = Modifier.padding(end = 0.dp)
+    Card(
+        modifier = Modifier
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+            .width(56.dp)
+            .then(heightModifier),
+        shape = RoundedCornerShape(28.dp),
+        elevation = CardDefaults.cardElevation(),
+        colors = CardDefaults.cardColors(
+            containerColor = containerColor
+        ),
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .wrapContentHeight()
-                .background(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp)
-                )
-                .padding(8.dp)
+                .then(if (useMatchedHeight) Modifier.fillMaxHeight() else Modifier)
+                .padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(
+            if (hasApps) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (useMatchedHeight) {
+                                Modifier
+                                    .weight(1f)
+                                    .verticalScroll(scrollState)
+                            } else {
+                                Modifier
+                            }
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    apps.forEach { app ->
+                        key(app.packageName) {
+                            QuickStartAppIcon(
+                                appInfo = app,
+                                onLongPress = onLongPressApp,
+                                onLaunched = onAppLaunched,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .width(24.dp)
+                        .height(1.5.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isEditingApps) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surface
+                    )
+                    .clickable(onClick = onToggleEditApps),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isEditingApps) Icons.Rounded.Check else Icons.Rounded.Add,
+                    contentDescription = stringResource(R.string.quick_start_apps_title),
+                    tint = if (isEditingApps) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickStartAppsEditPanel(
+    selectedCsv: String,
+    activeGamePackage: String?,
+    maxHeight: Dp,
+    onSelectionChanged: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    BackHandler(onBack = onClose)
+
+    val context = LocalContext.current
+    var searchQuery by remember { mutableStateOf("") }
+    var installedApps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+
+    val selectedList = remember(selectedCsv) {
+        selectedCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    }
+    val selectedSet = remember(selectedList) { selectedList.toSet() }
+
+    LaunchedEffect(activeGamePackage) {
+        val loaded = withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            val intent = Intent(Intent.ACTION_MAIN, null).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+                .mapNotNull { ri ->
+                    val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+                    if (pkg == context.packageName || pkg == activeGamePackage) return@mapNotNull null
+                    runCatching {
+                        val info = pm.getApplicationInfo(
+                            pkg,
+                            PackageManager.ApplicationInfoFlags.of(0),
+                        )
+                        AppInfo(
+                            name = pm.getApplicationLabel(info).toString(),
+                            icon = pm.getApplicationIcon(info),
+                            packageName = pkg,
+                        )
+                    }.getOrNull()
+                }
+                .distinctBy { it.packageName }
+                .sortedBy { it.name.lowercase() }
+        }
+        installedApps = loaded
+        isLoading = false
+    }
+
+    val initialSelectedOnOpen = remember { selectedSet }
+    val filteredApps = remember(installedApps, searchQuery, initialSelectedOnOpen) {
+        val q = searchQuery.trim().lowercase()
+        val base = if (q.isEmpty()) {
+            installedApps
+        } else {
+            installedApps.filter {
+                it.name.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+            }
+        }
+        val (pinned, rest) = base.partition { it.packageName in initialSelectedOnOpen }
+        pinned + rest
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = maxHeight)
+            .padding(top = 4.dp, start = 12.dp, end = 12.dp, bottom = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onClose) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(R.string.back),
+                )
+            }
+            Text(
+                text = stringResource(R.string.quick_start_apps_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.search_apps),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+        )
+
+        if (isLoading) {
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(scrollState),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
+                    .height(180.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                apps.forEach { app ->
-                    QuickStartAppIcon(appInfo = app)
+                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                filteredApps.forEach { app ->
+                    val isSelected = app.packageName in selectedSet
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.secondaryContainer
+                                else MaterialTheme.colorScheme.surface
+                            )
+                            .clickable {
+                                val next = if (isSelected) {
+                                    selectedList.filterNot { it == app.packageName }
+                                } else {
+                                    selectedList + app.packageName
+                                }
+                                onSelectionChanged(next.joinToString(","))
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Image(
+                            painter = rememberDrawablePainter(app.icon),
+                            contentDescription = app.name,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = app.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1239,17 +1677,28 @@ fun Drawable.toPainter(): Painter {
 @Composable
 fun QuickStartAppIcon(
     appInfo: AppInfo,
+    onLongPress: (() -> Unit)? = null,
+    onLaunched: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val painter = rememberDrawablePainter(appInfo.icon)
+    val haptic = LocalHapticFeedback.current
     Box(
         modifier = modifier
             .size(40.dp)
             .clip(CircleShape)
-            .clickable {
-                launchAppInFreeformMode(context, appInfo.packageName)
-            },
+            .combinedClickable(
+                onClick = {
+                    launchAppInFreeformMode(appInfo.packageName)
+                    onLaunched()
+                },
+                onLongClick = onLongPress?.let { callback ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        callback()
+                    }
+                },
+            ),
         contentAlignment = Alignment.Center
     ) {
         Image(
@@ -1260,26 +1709,8 @@ fun QuickStartAppIcon(
     }
 }
 
-fun launchAppInFreeformMode(context: Context, packageName: String) {
-    try {
-        val packageManager = context.packageManager
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-
-        if (launchIntent != null) {
-            val activityName = launchIntent.component?.className
-
-            val freeformIntent = Intent("com.libremobileos.freeform.START_FREEFORM").apply {
-                setPackage("com.libremobileos.freeform")
-                putExtra("packageName", packageName)
-                putExtra("activityName", activityName)
-                putExtra("userId", UserHandle.myUserId())
-            }
-
-            context.sendBroadcast(freeformIntent)
-        }
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed to launch in freeform", e)
-    }
+fun launchAppInFreeformMode(packageName: String) {
+    FreeformLauncher.launch(packageName)
 }
 
 @Composable
@@ -1294,10 +1725,10 @@ fun rememberBatteryInfo(): BatteryInfo {
                     val level = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
                     val scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
                     val percentage = if (level >= 0 && scale > 0) (level * 100 / scale) else -1
-                    
+
                     val tempTenths = it.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
                     val tempCelsius = tempTenths / 10f
-                    
+
                     batteryInfo.value = BatteryInfo(
                         level = percentage,
                         temperatureC = tempCelsius
@@ -1305,15 +1736,15 @@ fun rememberBatteryInfo(): BatteryInfo {
                 }
             }
         }
-        
+
         val intentFilter = IntentFilter().apply {
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_BATTERY_LOW)
             addAction(Intent.ACTION_BATTERY_OKAY)
         }
-        
+
         context.registerReceiver(receiver, intentFilter)
-        
+
         val batteryStatus: Intent? = context.registerReceiver(null, intentFilter)
         batteryStatus?.let { intent ->
             val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
@@ -1321,18 +1752,18 @@ fun rememberBatteryInfo(): BatteryInfo {
             val percentage = if (level >= 0 && scale > 0) (level * 100 / scale) else -1
             val tempTenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
             val tempCelsius = tempTenths / 10f
-            
+
             batteryInfo.value = BatteryInfo(
                 level = percentage,
                 temperatureC = tempCelsius
             )
         }
-        
+
         onDispose {
             context.unregisterReceiver(receiver)
         }
     }
-    
+
     return batteryInfo.value
 }
 
@@ -1369,3 +1800,914 @@ data class BatteryInfo(
     val temperatureC: Float = 0f
 )
 
+@Composable
+fun CrosshairSettingsCard(
+    appSettings: AppSettings,
+    modifier: Modifier = Modifier
+) {
+    var crosshairStyle by remember { mutableStateOf(appSettings.crosshairStyle) }
+    var crosshairSize by remember { mutableStateOf(appSettings.crosshairSize) }
+    var crosshairColor by remember { mutableStateOf(appSettings.crosshairColor) }
+    var crosshairOpacity by remember { mutableStateOf(appSettings.crosshairOpacity) }
+    var crosshairOffsetX by remember { mutableStateOf(appSettings.crosshairOffsetX) }
+    var crosshairOffsetY by remember { mutableStateOf(appSettings.crosshairOffsetY) }
+    var isExpanded by remember { mutableStateOf(false) }
+
+    val presetColors = listOf(
+        0xFF00FF00.toInt() to Color(0xFF00FF00), // Green
+        0xFFFF0000.toInt() to Color(0xFFFF0000), // Red
+        0xFF00FFFF.toInt() to Color(0xFF00FFFF), // Cyan
+        0xFFFFFF00.toInt() to Color(0xFFFFFF00), // Yellow
+        0xFFFFFFFF.toInt() to Color(0xFFFFFFFF), // White
+        0xFF2196F3.toInt() to Color(0xFF2196F3)  // Blue
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { isExpanded = !isExpanded },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Crosshair Settings",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Icon(
+                painter = painterResource(R.drawable.ic_arrow_left),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(20.dp)
+                    .rotate(if (isExpanded) 90f else 270f)
+            )
+        }
+
+        AnimatedVisibility(
+            visible = isExpanded,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Style",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val styles = listOf(
+                    1 to R.drawable.crosshair_style_1,
+                    2 to R.drawable.crosshair_style_2,
+                    3 to R.drawable.crosshair_style_3,
+                    4 to R.drawable.crosshair_style_4,
+                    5 to R.drawable.crosshair_style_5,
+                    6 to R.drawable.crosshair_style_6,
+                    7 to R.drawable.crosshair_style_7,
+                    8 to R.drawable.crosshair_style_8
+                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    styles.chunked(4).forEach { rowStyles ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowStyles.forEach { (index, resId) ->
+                                val isSelected = crosshairStyle == index
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                            else MaterialTheme.colorScheme.surfaceContainerHighest
+                                        )
+                                        .border(
+                                            width = 2.dp,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable {
+                                            appSettings.crosshairStyle = index
+                                            crosshairStyle = index
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        painter = painterResource(resId),
+                                        contentDescription = "Style $index",
+                                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Color",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start)
+                ) {
+                    presetColors.forEach { (colorVal, composeColor) ->
+                        val isSelected = crosshairColor == colorVal
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(composeColor)
+                                .border(
+                                    width = 2.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .clickable {
+                                    appSettings.crosshairColor = colorVal
+                                    crosshairColor = colorVal
+                                }
+                        )
+                    }
+                }
+
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Size",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${crosshairSize}dp",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Slider(
+                        value = crosshairSize.toFloat(),
+                        onValueChange = {
+                            val rounded = it.roundToInt()
+                            appSettings.crosshairSize = rounded
+                            crosshairSize = rounded
+                        },
+                        valueRange = 24f..64f,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Opacity",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${(crosshairOpacity * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Slider(
+                        value = crosshairOpacity,
+                        onValueChange = {
+                            appSettings.crosshairOpacity = it
+                            crosshairOpacity = it
+                        },
+                        valueRange = 0.2f..1f,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Position Tuning",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (crosshairOffsetX != 0 || crosshairOffsetY != 0) {
+                            Text(
+                                text = "Reset",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable {
+                                    appSettings.crosshairOffsetX = 0
+                                    appSettings.crosshairOffsetY = 0
+                                    crosshairOffsetX = 0
+                                    crosshairOffsetY = 0
+                                }
+                            )
+                        }
+                    }
+
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "X Offset",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${if (crosshairOffsetX > 0) "+" else ""}${crosshairOffsetX}dp",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Slider(
+                            value = crosshairOffsetX.toFloat(),
+                            onValueChange = {
+                                val rounded = it.roundToInt()
+                                appSettings.crosshairOffsetX = rounded
+                                crosshairOffsetX = rounded
+                            },
+                            valueRange = -100f..100f,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Y Offset",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${if (crosshairOffsetY > 0) "+" else ""}${crosshairOffsetY}dp",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Slider(
+                            value = crosshairOffsetY.toFloat(),
+                            onValueChange = {
+                                val rounded = it.roundToInt()
+                                appSettings.crosshairOffsetY = rounded
+                                crosshairOffsetY = rounded
+                            },
+                            valueRange = -100f..100f,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class MediaPaletteColors(
+    val accent: Color,
+    val onAccent: Color,
+    val backdrop: Color,
+)
+
+private fun extractMediaPalette(
+    bitmap: android.graphics.Bitmap,
+    fallbackAccent: Color,
+    fallbackBackdrop: Color,
+): MediaPaletteColors {
+    val palette = Palette.from(bitmap).maximumColorCount(16).generate()
+    val seedRgb = palette.lightVibrantSwatch?.rgb
+        ?: palette.vibrantSwatch?.rgb
+        ?: palette.lightMutedSwatch?.rgb
+        ?: palette.dominantSwatch?.rgb
+    val accent = if (seedRgb != null) {
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(seedRgb, hsl)
+        hsl[1] = hsl[1].coerceIn(0.35f, 0.85f)
+        hsl[2] = hsl[2].coerceIn(0.74f, 0.86f)
+        Color(ColorUtils.HSLToColor(hsl))
+    } else {
+        fallbackAccent
+    }
+    val onAccent = if (seedRgb != null) {
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(seedRgb, hsl)
+        hsl[1] = hsl[1].coerceIn(0.35f, 0.75f)
+        hsl[2] = 0.14f
+        Color(ColorUtils.HSLToColor(hsl))
+    } else {
+        Color(0xFF141318)
+    }
+    val bgSeed = palette.darkVibrantSwatch?.rgb
+        ?: palette.darkMutedSwatch?.rgb
+        ?: seedRgb
+    val backdrop = if (bgSeed != null) {
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(bgSeed, hsl)
+        hsl[1] = hsl[1].coerceIn(0.20f, 0.55f)
+        hsl[2] = hsl[2].coerceIn(0.11f, 0.17f)
+        Color(ColorUtils.HSLToColor(hsl))
+    } else {
+        fallbackBackdrop
+    }
+    return MediaPaletteColors(accent = accent, onAccent = onAccent, backdrop = backdrop)
+}
+
+private val SkipPreviousVector: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "SkipPrevious",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            moveTo(6f, 6f)
+            horizontalLineToRelative(2f)
+            verticalLineToRelative(12f)
+            horizontalLineTo(6f)
+            close()
+            moveTo(9.5f, 12f)
+            lineToRelative(8.5f, 6f)
+            verticalLineTo(6f)
+            close()
+        }
+    }.build()
+}
+
+private val SkipNextVector: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "SkipNext",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            moveTo(6f, 18f)
+            lineToRelative(8.5f, -6f)
+            lineTo(6f, 6f)
+            verticalLineToRelative(12f)
+            close()
+            moveTo(16f, 6f)
+            verticalLineToRelative(12f)
+            horizontalLineToRelative(2f)
+            verticalLineTo(6f)
+            horizontalLineToRelative(-2f)
+            close()
+        }
+    }.build()
+}
+
+private fun formatMediaDuration(ms: Long): String {
+    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L).toInt()
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%d:%02d", minutes, seconds)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MusicPlayerCard(
+    musicController: MusicController,
+    modifier: Modifier = Modifier,
+    onDismissPanel: () -> Unit = {},
+) {
+    val haptic = LocalHapticFeedback.current
+
+    val trackTitle by remember { musicController.trackTitle }
+    val artistName by remember { musicController.artistName }
+    val isPlaying by remember { musicController.isPlaying }
+    val hasActiveMedia by remember { musicController.hasActiveMedia }
+    val albumArt by remember { musicController.albumArt }
+    val activeApp by remember { musicController.activeApp }
+    val activePackage by remember { musicController.activePackage }
+    val activeAppIcon by remember { musicController.activeAppIcon }
+    val durationMs by remember { musicController.durationMs }
+    val basePositionMs by remember { musicController.positionMs }
+    val canSeek by remember { musicController.canSeek }
+
+    var seekExpanded by remember { mutableStateOf(false) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var livePositionMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(hasActiveMedia, durationMs) {
+        if (!hasActiveMedia || durationMs <= 0L) {
+            seekExpanded = false
+        }
+    }
+
+    LaunchedEffect(hasActiveMedia, isPlaying, durationMs, basePositionMs) {
+        livePositionMs = musicController.currentPositionMs()
+        if (hasActiveMedia && isPlaying && durationMs > 0L) {
+            while (isActive) {
+                delay(500L)
+                if (!isScrubbing) {
+                    livePositionMs = musicController.currentPositionMs()
+                }
+            }
+        }
+    }
+
+    val defaultAccent = MaterialTheme.colorScheme.primary
+    val defaultOnAccent = MaterialTheme.colorScheme.onPrimary
+    val defaultBackdrop = MaterialTheme.colorScheme.surfaceVariant
+
+    var paletteColors by remember {
+        mutableStateOf(MediaPaletteColors(defaultAccent, defaultOnAccent, defaultBackdrop))
+    }
+
+    LaunchedEffect(albumArt, defaultAccent, defaultOnAccent, defaultBackdrop) {
+        val bmp = albumArt
+        paletteColors = if (bmp != null && !bmp.isRecycled) {
+            withContext(Dispatchers.Default) {
+                runCatching { extractMediaPalette(bmp, defaultAccent, defaultBackdrop) }
+                    .getOrDefault(MediaPaletteColors(defaultAccent, defaultOnAccent, defaultBackdrop))
+            }
+        } else {
+            MediaPaletteColors(defaultAccent, defaultOnAccent, defaultBackdrop)
+        }
+    }
+
+    val accentColor by animateColorAsState(
+        targetValue = if (hasActiveMedia && albumArt != null) paletteColors.accent else defaultAccent,
+        animationSpec = tween(280),
+        label = "mediaAccent",
+    )
+    val onAccentColor by animateColorAsState(
+        targetValue = if (hasActiveMedia && albumArt != null) paletteColors.onAccent else defaultOnAccent,
+        animationSpec = tween(280),
+        label = "mediaOnAccent",
+    )
+    val backdropColor by animateColorAsState(
+        targetValue = if (hasActiveMedia && albumArt != null) paletteColors.backdrop else defaultBackdrop,
+        animationSpec = tween(280),
+        label = "mediaBackdrop",
+    )
+
+    val playButtonCorner by animateDpAsState(
+        targetValue = if (isPlaying) 12.dp else 18.dp,
+        animationSpec = spring(
+            dampingRatio = 0.65f,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "playMorphCorner",
+    )
+
+    val displayTitle = if (hasActiveMedia) trackTitle else stringResource(R.string.no_music_playing)
+    val displayArtist = when {
+        !hasActiveMedia -> stringResource(R.string.tap_to_play)
+        !seekExpanded && !activeApp.isNullOrBlank() && artistName != "Unknown Artist" ->
+            "$artistName · $activeApp"
+        !activeApp.isNullOrBlank() && artistName == "Unknown Artist" -> activeApp!!
+        else -> artistName
+    }
+
+    val progressFraction = remember(livePositionMs, durationMs, isScrubbing, scrubFraction) {
+        if (durationMs <= 0L) 0f
+        else if (isScrubbing) scrubFraction.coerceIn(0f, 1f)
+        else (livePositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    }
+    val displayedPositionMs = if (isScrubbing && durationMs > 0L) {
+        (scrubFraction * durationMs).toLong().coerceIn(0L, durationMs)
+    } else {
+        livePositionMs
+    }
+
+    val cardShape = RoundedCornerShape(16.dp)
+    val hasArtwork = hasActiveMedia && albumArt != null
+    val titleColor = if (hasArtwork) Color.White else MaterialTheme.colorScheme.onSurface
+    val subtitleColor = if (hasArtwork) {
+        Color.White.copy(alpha = 0.74f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val transportTint = if (hasArtwork) Color.White else MaterialTheme.colorScheme.onSurface
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(backdropColor)
+            .border(
+                width = 1.dp,
+                color = if (hasArtwork) accentColor.copy(alpha = 0.32f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                shape = cardShape,
+            ),
+    ) {
+        if (hasArtwork && albumArt != null) {
+            val artBitmap = remember(albumArt) { albumArt!!.asImageBitmap() }
+            Image(
+                bitmap = artBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer { alpha = 0.28f },
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                backdropColor.copy(alpha = 0.88f),
+                                backdropColor.copy(alpha = 0.74f),
+                                backdropColor.copy(alpha = 0.84f),
+                            )
+                        )
+                    ),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = 10.dp,
+                    end = 10.dp,
+                    top = 10.dp,
+                    bottom = if (!seekExpanded && hasActiveMedia && durationMs > 0L) 7.dp else 10.dp,
+                ),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            val pkg = activePackage
+                            if (!pkg.isNullOrBlank()) {
+                                launchAppInFreeformMode(pkg)
+                                onDismissPanel()
+                            } else {
+                                musicController.togglePlayPause()
+                            }
+                        },
+                ) {
+                    if (albumArt != null) {
+                        val thumbBitmap = remember(albumArt) { albumArt!!.asImageBitmap() }
+                        Image(
+                            bitmap = thumbBitmap,
+                            contentDescription = "Album Art",
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(12.dp)),
+                            contentScale = ContentScale.Crop,
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(accentColor.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_music_note),
+                                contentDescription = "No Art",
+                                tint = accentColor,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+
+                    if (activeAppIcon != null) {
+                        val appIconBitmap = remember(activeAppIcon) {
+                            activeAppIcon!!.toBitmap(28, 28).asImageBitmap()
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(17.dp)
+                                .align(Alignment.BottomEnd)
+                                .offset(x = 3.dp, y = 3.dp)
+                                .clip(CircleShape)
+                                .background(backdropColor)
+                                .padding(1.5.dp),
+                        ) {
+                            Image(
+                                bitmap = appIconBitmap,
+                                contentDescription = "App Icon",
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            if (hasActiveMedia && durationMs > 0L) {
+                                seekExpanded = !seekExpanded
+                            } else {
+                                musicController.togglePlayPause()
+                            }
+                        }
+                        .padding(end = 6.dp, top = 2.dp, bottom = 2.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (isPlaying) Modifier.basicMarquee() else Modifier,
+                    )
+                    Text(
+                        text = displayArtist,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = subtitleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable { musicController.skipToPrevious() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = SkipPreviousVector,
+                            contentDescription = "Previous",
+                            tint = transportTint.copy(alpha = 0.90f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(playButtonCorner))
+                            .background(accentColor)
+                            .clickable { musicController.togglePlayPause() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+                            ),
+                            contentDescription = "Play/Pause",
+                            tint = onAccentColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable { musicController.skipToNext() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = SkipNextVector,
+                            contentDescription = "Next",
+                            tint = transportTint.copy(alpha = 0.90f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = seekExpanded && hasActiveMedia && durationMs > 0L,
+                enter = expandVertically(animationSpec = tween(200)) + fadeIn(tween(180)),
+                exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(tween(140)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = formatMediaDuration(displayedPositionMs),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = subtitleColor,
+                    )
+
+                    MediaSplitTrackSeekBar(
+                        progress = progressFraction,
+                        accentColor = accentColor,
+                        thumbColor = titleColor,
+                        inactiveColor = transportTint.copy(alpha = 0.22f),
+                        enabled = canSeek,
+                        onScrubStart = { fraction ->
+                            isScrubbing = true
+                            scrubFraction = fraction
+                        },
+                        onScrubChange = { fraction ->
+                            scrubFraction = fraction
+                        },
+                        onScrubEnd = { fraction ->
+                            val target = (fraction * durationMs).toLong().coerceIn(0L, durationMs)
+                            livePositionMs = target
+                            isScrubbing = false
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            musicController.seekTo(target)
+                        },
+                        onScrubCancel = {
+                            isScrubbing = false
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    Text(
+                        text = formatMediaDuration(durationMs),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = subtitleColor,
+                    )
+                }
+            }
+
+            if (!seekExpanded && hasActiveMedia && durationMs > 0L) {
+                Spacer(modifier = Modifier.height(7.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp)
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(transportTint.copy(alpha = 0.16f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(progressFraction)
+                            .clip(CircleShape)
+                            .background(accentColor),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaSplitTrackSeekBar(
+    progress: Float,
+    accentColor: Color,
+    thumbColor: Color,
+    inactiveColor: Color,
+    enabled: Boolean,
+    onScrubStart: (Float) -> Unit,
+    onScrubChange: (Float) -> Unit,
+    onScrubEnd: (Float) -> Unit,
+    onScrubCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val currentProgress by rememberUpdatedState(progress.coerceIn(0f, 1f))
+    var latestDragFraction by remember { mutableFloatStateOf(progress.coerceIn(0f, 1f)) }
+
+    Canvas(
+        modifier = modifier
+            .height(22.dp)
+            .then(
+                if (enabled) {
+                    Modifier
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                val f = if (size.width > 0) {
+                                    (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                } else 0f
+                                onScrubStart(f)
+                                onScrubEnd(f)
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { offset ->
+                                    val f = if (size.width > 0) {
+                                        (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                    } else currentProgress
+                                    latestDragFraction = f
+                                    onScrubStart(f)
+                                },
+                                onDragEnd = {
+                                    onScrubEnd(latestDragFraction)
+                                },
+                                onDragCancel = {
+                                    onScrubCancel()
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    val f = if (size.width > 0) {
+                                        (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                    } else latestDragFraction
+                                    latestDragFraction = f
+                                    onScrubChange(f)
+                                },
+                            )
+                        }
+                } else {
+                    Modifier
+                }
+            ),
+    ) {
+        val trackHeight = 6.dp.toPx()
+        val trackRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+        val thumbWidth = 3.5.dp.toPx()
+        val thumbHeight = 14.dp.toPx()
+        val thumbGap = 4.dp.toPx()
+        val centerY = size.height / 2f
+        val trackTop = centerY - trackHeight / 2f
+
+        val clamped = progress.coerceIn(0f, 1f)
+        val thumbX = (clamped * (size.width - thumbWidth)).coerceIn(0f, (size.width - thumbWidth).coerceAtLeast(0f))
+
+        val leftWidth = (thumbX - thumbGap).coerceAtLeast(0f)
+        if (leftWidth > 1f) {
+            drawRoundRect(
+                color = accentColor,
+                topLeft = Offset(0f, trackTop),
+                size = Size(leftWidth, trackHeight),
+                cornerRadius = trackRadius,
+            )
+        }
+
+        val rightStart = (thumbX + thumbWidth + thumbGap).coerceAtMost(size.width)
+        val rightWidth = (size.width - rightStart).coerceAtLeast(0f)
+        if (rightWidth > 1f) {
+            drawRoundRect(
+                color = inactiveColor,
+                topLeft = Offset(rightStart, trackTop),
+                size = Size(rightWidth, trackHeight),
+                cornerRadius = trackRadius,
+            )
+        }
+
+        drawRoundRect(
+            color = thumbColor,
+            topLeft = Offset(thumbX, centerY - thumbHeight / 2f),
+            size = Size(thumbWidth, thumbHeight),
+            cornerRadius = CornerRadius(thumbWidth / 2f, thumbWidth / 2f),
+        )
+    }
+}

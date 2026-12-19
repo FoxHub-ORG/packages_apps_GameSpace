@@ -1,6 +1,6 @@
 /*
  * Copyright (C) 2021 Chaldeaprjkt
- *               2022-2026 crDroid Android Project
+ *               2022 crDroid Android Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,13 +16,13 @@
  */
 package io.chaldeaprjkt.gamespace.data
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.os.PowerManager
 import android.os.UserHandle
 import android.provider.Settings
 import io.chaldeaprjkt.gamespace.utils.GameModeUtils
 import javax.inject.Inject
+
+import lineageos.providers.LineageSettings
 
 class SystemSettings @Inject constructor(
     context: Context,
@@ -30,9 +30,6 @@ class SystemSettings @Inject constructor(
 ) {
 
     private val resolver = context.contentResolver
-
-    private val wakelock = (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
-            .newWakeLock(PowerManager.FULL_WAKE_LOCK, "GameSpace")
 
     var headsup
         get() = Settings.Global.getInt(
@@ -63,19 +60,6 @@ class SystemSettings @Inject constructor(
             )
         }
 
-    var statusbarBrightness
-        get() =
-            Settings.System.getIntForUser(
-                resolver, Settings.System.STATUS_BAR_BRIGHTNESS_CONTROL, 0,
-                UserHandle.USER_CURRENT
-            ) == 1
-        set(value) {
-            Settings.System.putIntForUser(
-                resolver, Settings.System.STATUS_BAR_BRIGHTNESS_CONTROL,
-                if (value) 1 else 0, UserHandle.USER_CURRENT
-            )
-        }
-
     var bypassChargeEnabled
         get() =
             Settings.System.getIntForUser(
@@ -89,15 +73,28 @@ class SystemSettings @Inject constructor(
             )
         }
 
-    var stayAwake: Boolean
-        get() = wakelock.isHeld
-        @SuppressLint("WakelockTimeout")
-        set(enable) {
-            if (enable) {
-                if (!wakelock.isHeld) wakelock.acquire()
-            } else {
-                if (wakelock.isHeld) wakelock.release()
-            }
+    var stayAwake
+        get() = Settings.System.getIntForUser(
+            resolver, "gamespace_stay_awake", 0,
+            UserHandle.USER_CURRENT
+        ) != 0
+        set(value) {
+            Settings.System.putIntForUser(
+                resolver, "gamespace_stay_awake",
+                if (value) 1 else 0, UserHandle.USER_CURRENT
+            )
+        }
+
+    var threeScreenshot
+        get() = Settings.Secure.getIntForUser(
+            resolver, "nothing_three_finger_screenshot", 0,
+            UserHandle.USER_CURRENT
+        )
+        set(value) {
+            Settings.Secure.putIntForUser(
+                resolver, "nothing_three_finger_screenshot",
+                value, UserHandle.USER_CURRENT
+            )
         }
 
     var userGames
@@ -118,32 +115,6 @@ class SystemSettings @Inject constructor(
                 UserHandle.USER_CURRENT
             )
             gameModeUtils.setupBatteryMode(games.isNotEmpty())
-        }
-
-    var autoGameDetect
-        get() =
-            Settings.System.getIntForUser(
-                resolver, "gamespace_auto_game_detect", 1,
-                UserHandle.USER_CURRENT
-            ) == 1
-        set(value) {
-            Settings.System.putIntForUser(
-                resolver, "gamespace_auto_game_detect",
-                if (value) 1 else 0, UserHandle.USER_CURRENT
-            )
-        }
-
-    var pulseBassHaptics
-        get() =
-            Settings.Secure.getIntForUser(
-                resolver, Settings.Secure.PULSE_BASS_HAPTICS, 0,
-                UserHandle.USER_CURRENT
-            )
-        set(value) {
-            Settings.Secure.putIntForUser(
-                resolver, Settings.Secure.PULSE_BASS_HAPTICS,
-                value, UserHandle.USER_CURRENT
-            )
         }
 
     private fun Boolean.toInt() = if (this) 1 else 0

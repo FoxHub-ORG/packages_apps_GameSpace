@@ -1,45 +1,107 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-     SPDX-FileCopyrightText: crDroid Android Project
-     SPDX-FileCopyrightText: Chaldeaprjkt
-     SPDX-License-Identifier: Apache-2.0
+     Copyright (C) 2021 Chaldeaprjkt
+                   2022 crDroid Android Project
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
 -->
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
-    <!-- Game Space -->
-    <string name="settings_title">Ruang Game</string>
-    <string name="app_selector_label">Pilih game Anda</string>
-    <string name="in_game_preferences_title">Opsi dalam game</string>
-    <string name="game_list_title">Pustaka</string>
-    <string name="app_search_title">Telusuri</string>
-    <string name="add_game">Tambahkan game</string>
-    <string name="launch_game">Luncurkan game</string>
-    <!-- Quick start apps -->
+    <string name="memory_boost">Tingkatkan memori</string>
+    <string name="memory_boost_summary">Optimalkan memori</string>
+    <string name="boost_memory">Memori ditingkatkan</string>
     <string name="quick_start_apps_title">Aplikasi Mulai Cepat</string>
     <string name="quick_start_apps_summary">Pilih aplikasi untuk diluncurkan dengan cepat</string>
-    <!-- Auto brightness -->
-    <string name="auto_brightness_disabled_title">Nonaktifkan kecerahan otomatis</string>
-    <string name="auto_brightness_disabled_summary">Pertahankan kecerahan tetap saat dalam game</string>
-    <!-- Three finger swipe -->
-    <string name="three_screenshot_disabled_summary">Nonaktifkan sementara gestur usap tiga jari saat di dalam game</string>
-    <string name="three_screenshot_disabled_title">Matikan gerakan geser tiga jari</string>
-    <!-- Stay awake -->
-    <string name="stay_awake_title">Tetap terjaga</string>
-    <string name="stay_awake_summary">Jaga agar layar tetap aktif saat bermain game</string>
-    <!-- Lock gesture -->
-    <string name="lock_gesture_title">Kunci gestur</string>
-    <string name="lock_gesture_summary">Nonaktifkan gestur layar saat bermain game</string>
-    <!-- Suppress full screen intent -->
+    <string name="settings_title">Ruang Game</string>
+    <string name="settings_summary">Kelola pengaturan game Anda</string>
+    <!-- Game options -->
+    <string name="in_game_preferences_title">Opsi dalam game</string>
+    <string name="heads_up_disabled_summary">Nonaktifkan notifikasi heads-up saat bermain game</string>
     <string name="suppress_fullscreen_intent_title">Blokir acara layar penuh</string>
     <string name="suppress_fullscreen_intent_summary">Cegah acara layar penuh seperti panggilan masuk muncul saat dalam game</string>
-    <!-- Per app settings -->
+    <string name="stay_awake_title">Tetap terjaga</string>
+    <string name="stay_awake_summary">Jaga layar tetap menyala saat bermain game</string>
+    <string name="lock_gesture_title">Kunci gestur</string>
+    <string name="auto_brightness_disabled_title">Nonaktifkan kecerahan otomatis</string>
+    <string name="three_screenshot_disabled_title">Nonaktifkan gesek ke tangkapan layar</string>
+    <string name="three_screenshot_disabled_summary">Nonaktifkan sementara gerakan gesek tiga jari saat bermain game</string>
+    <string name="chaldea">chaldeaprjkt</string>
+    <string name="adb_disabled_title">Nonaktifkan USB debugging</string>
+    <string name="adb_disabled_summary">Nonaktifkan sementara debug USB ADB saat bermain game</string>
+    <string name="gamespace_menu_opacity_title">Tingkat opasitas hamparan menu</string>
+    <!-- Notification Mode -->
+    <string name="notification_mode_title">Mode notifikasi</string>
+    <string name="notification_mode_hide">Jangan tampilkan</string>
+    <string name="notification_mode_headsup">Muncul sebagai Notifikasi Mengambang</string>
+    <string name="notification_mode_reticker">Muncul sebagai reTicker</string>
+    <string name="notification_mode_danmaku">Muncul sebagai Danmaku</string>
+    <!-- Ringer Mode -->
+    <string name="ringer_mode_title">Mode dering</string>
+    <string-array name="ringer_mode_entries">
+        <item>Senyap</item>
+        <item>Getar</item>
+        <item>Normal</item>
+        <item>Jangan ubah</item>
+    </string-array>
+    <string name="ringer_mode_silent">Senyap</string>
+    <string name="ringer_mode_vibrate">Getar</string>
+    <string name="ringer_mode_normal">Normal</string>
+    <string name="ringer_mode_no_change">Jangan diubah</string>
+    <!-- Game picker -->
+    <string name="game_list_title">Pustaka</string>
+    <string name="game_list_add_title">Tambah</string>
+    <string name="app_selector_label">Pilih game Anda</string>
+    <string name="app_search_title">Telusuri</string>
+    <string name="game_remove_message">Anda yakin ingin menghapus %1$s dari daftar game Anda?</string>
+    <!-- Configure game -->
     <string name="per_app_title">Konfigurasi game</string>
     <string name="per_app_mode_title">Mode pilihan</string>
+    <string-array name="per_app_preferred_mode_entries">
+        <item>Standar</item>
+        <item>Performa</item>
+        <item>Baterai</item>
+    </string-array>
     <string name="per_app_angle_title">Gunakan ANGLE (eksperimental)</string>
+    <string name="per_app_angle_summary">Menggunakan perender ANGLE sebagai ganti driver GLES asli.\nPERINGATAN! Dapat merusak grafik game, gunakan dengan hati-hati!</string>
+    <string name="cant_find_angle_pkg">ANGLE tidak tersedia di sistem Anda</string>
     <string name="per_app_unregister">Hapus %1$s dari pustaka</string>
-    <!-- Disable ADB debugging -->
-    <string name="adb_disabled_title">Nonaktifkan USB debugging</string>
-    <string name="adb_disabled_summary">Nonaktifkan sementara proses debug USB ADB saat di dalam game</string>
-    <!-- Ringer Mode -->
+    <string name="ram_usage">Penggunaan RAM: </string>
+    <string name="game_mode_unsupported">Tidak didukung</string>
+    <string name="game_mode_standard">Standar</string>
+    <string name="game_mode_performance">Kinerja</string>
+    <string name="game_mode_battery">Baterai</string>
+    <string-array name="game_mode_names">
+        <item>Tidak didukung</item>
+        <item>Standar</item>
+        <item>Performa</item>
+        <item>Baterai</item>
+    </string-array>
+    <!-- Custom seekbar -->
+    <string name="custom_seekbar_value">Nilai: <xliff:g id="v">%s</xliff:g></string>
+    <string name="custom_seekbar_default_value">bawaan</string>
+    <string name="custom_seekbar_default_value_to_set">Nilai bawaan: <xliff:g id="v">%s</xliff:g>\nTekan lama untuk menerapkan</string>
+    <string name="custom_seekbar_default_value_is_set">Nilai bawaan telah diterapkan</string>
+    <!-- Game overlay -->
+    <string name="memory_format">Memori tersedia: <xliff:g id="availmemory" example="1000">%1$d</xliff:g>\/<xliff:g id="totalmemory" example="5000">%2$d</xliff:g> MB</string>
+    <!-- Tiles -->
+    <string name="game_mode_title">Mode</string>
+    <string name="fps_Info_title">Info FPS</string>
+    <string name="notification_hide">Sembunyikan</string>
+    <string name="notification_headsup">Notifikasi mengambang</string>
+    <string name="notification_reticker">reTicker</string>
+    <string name="notification_danmaku">Danmaku</string>
+    <string name="state_enabled">Diaktifkan</string>
+    <string name="state_disabled">Dinonaktifkan</string>
+    <string name="state_default">Bawaan</string>
     <string name="in_game_calls_title">Mode panggilan</string>
     <string name="in_game_calls_no_action">Tidak ada tindakan</string>
     <string name="in_game_calls_auto_answer">Jawab otomatis</string>
@@ -49,111 +111,64 @@
     <!-- Danmaku Notification Mode -->
     <string name="danmaku_notification_mode_title">Mode Pemberitahuan Danmaku</string>
     <string name="danmaku_notification_mode_summary">Tampilkan notifikasi sebagai danmaku alias komentar bullet saat permainan aktif</string>
-    <!-- Gamespace opacity -->
-    <string name="gamespace_menu_opacity_title">Tingkat opasitas hamparan menu</string>
-    <!-- Bypass charging -->
-    <string name="bypass_charge_enabled_title">Pengisian Bypass</string>
-    <string name="bypass_charge_enabled_summary">Aktifkan pengisian daya bypass saat bermain game</string>
-    <!-- Call overlay -->
+    <string name="bypass_charge_enabled_summary">Lewati pengisian</string>
+    <string name="bypass_charge_enabled_title">Aktifkan lewati pengisian saat bermain game</string>
+    <string name="gamespace_running">Ruang Game sedang berjalan</string>
+    <string name="app_locked_message">Aplikasi ini terkunci. Harap buka kunci terlebih dahulu.</string>
     <string name="call_overlay_enabled_title">Overlay panggilan</string>
     <string name="call_overlay_enabled_summary">Tampilkan overlay panggilan minimal untuk menjawab/menolak panggilan</string>
-    <!-- Ringer Mode Options -->
-    <string name="ringer_mode_title">Mode dering</string>
-    <string name="ringer_mode_silent">Senyap</string>
-    <string name="ringer_mode_vibrate">Getar</string>
-    <string name="ringer_mode_normal">Normal</string>
-    <string name="ringer_mode_no_change">Jangan diubah</string>
-    <!-- Refresh rate lock -->
-    <string name="refresh_rate_lock_title">Refresh rate lock</string>
-    <string name="refresh_rate_lock_none">No lock</string>
-    <string name="refresh_rate_lock_entry"><xliff:g id="rate" example="120">%1$d</xliff:g> Hz</string>
-    <!-- Game Mode Labels -->
-    <string name="game_mode_unsupported">Tidak didukung</string>
-    <string name="game_mode_balanced">Seimbang</string>
-    <string name="game_mode_performance">Kinerja</string>
-    <string name="game_mode_battery">Baterai</string>
+    <string name="auto_brightness_disabled_summary">Jaga kecerahan tetap saat bermain game</string>
+
+    <!-- UI Strings -->
+    <string name="select_apps_to_launch">Pilih aplikasi untuk diluncurkan dengan cepat</string>
+    <string name="add_game">Tambah game</string>
+    <string name="expanded">Diperluas</string>
+    <string name="collapsed">Diciutkan</string>
+    <string name="toggle_menu">Alihkan menu</string>
+    <string name="close_menu">Tutup menu</string>
+    <string name="notifications">Notifikasi</string>
+    <string name="display_gestures">Tampilan dan gestur</string>
+    <string name="no_games_added">Belum ada game yang ditambahkan</string>
+    <string name="ok">OK</string>
+    <string name="cancel">Batal</string>
+    <string name="remove">Hapus</string>
+    <string name="back">Kembali</string>
+    <string name="game_mode">Mode game</string>
+    <string name="graphics">Grafis</string>
+    <string name="remove_from_library">Hapus dari pustaka</string>
+    <string name="registered_game">Game terdaftar</string>
+    <string name="game_space">Ruang Game</string>
+
     <!-- Game Panel -->
     <string name="save">Simpan</string>
-    <string name="panel_options">Opsi Panel</string>
-    <string name="brightness_slider">Penggeser Kecerahan</string>
+    <string name="panel_options">Opsi panel</string>
+    <string name="brightness_slider">Penggeser kecerahan</string>
     <string name="fps_graph">Grafik FPS</string>
-    <string name="selected_tiles">Ubin Terpilih</string>
-    <string name="available_tiles">Ubin Tersedia</string>
-    <string name="drag_tiles_here">Seret ubin di sini</string>
-    <string name="all_tiles_added">Semua ubin telah ditambahkan</string>
-    <string name="fps_stats">min %1$d | rata-rata %2$d | maks %3$d</string>
+    <string name="selected_tiles">Ubin yang dipilih</string>
+    <string name="available_tiles">Ubin yang tersedia</string>
+    <string name="fps_stats">min %1$d | rata %2$d | maks %3$d</string>
+    <string name="add">Tambah</string>
+
     <!-- Tile Labels -->
     <string name="tile_danmaku">Danmaku</string>
     <string name="tile_stay_awake">Tetap terjaga</string>
     <string name="tile_wifi">Wi-Fi</string>
-    <string name="tile_dnd">Jangan Ganggu</string>
+    <string name="tile_dnd">Jangan ganggu</string>
     <string name="tile_fps_info">Info FPS</string>
     <string name="tile_auto_rotate">Rotasi otomatis</string>
-    <string name="tile_boost_memory">Tingkatkan Memori</string>
-    <string name="tile_settings">Setelan</string>
-    <string name="tile_airplane_mode">Mode Pesawat</string>
+    <string name="tile_boost_memory">Tingkatkan memori</string>
+    <string name="tile_settings">Pengaturan</string>
+    <string name="tile_airplane_mode">Mode pesawat</string>
     <string name="tile_bluetooth">Bluetooth</string>
-    <string name="tile_mobile_data">Data Seluler</string>
-    <string name="tile_touch_boost">Peningkat Sentuh</string>
-    <string name="tile_flashlight">Senter</string>
-    <string name="tile_dark_mode">Mode Gelap</string>
-    <string name="tile_location">Lokasi</string>
-    <string name="tile_battery_saver">Penghemat Baterai</string>
-    <string name="tile_hotspot">Hotspot</string>
-    <string name="tile_nfc">NFC</string>
-    <string name="tile_night_light">Cahaya Malam</string>
-    <string name="tile_aod">Layar Selalu Hidup</string>
-    <string name="tile_data_saver">Penghemat Data</string>
-    <string name="tile_color_inversion">Inversi Warna</string>
-    <string name="tile_color_correction">Koreksi Warna</string>
-    <string name="tile_reduce_brightness">Kurangi Kecerahan</string>
-    <string name="tile_one_handed">Satu Tangan</string>
-    <string name="tile_heads_up">Notifikasi mengambang</string>
-    <string name="tile_auto_sync">Sinkronisasi Otomatis</string>
-    <string name="tile_camera_privacy">Kamera</string>
-    <string name="tile_mic_privacy">Mikrofon</string>
-    <string name="tile_work_profile">Profil Kerja</string>
-    <string name="tile_usb_tether">Penambatan USB</string>
-    <string name="tile_dream">Penghemat Layar</string>
-    <string name="tile_reading_mode">Mode Membaca</string>
-    <string name="tile_power_share">Pembagian Daya</string>
-    <string name="tile_caffeine">Mode Kafein</string>
-    <string name="tile_vpn">VPN</string>
-    <string name="tile_cast">Transmisi</string>
-    <string name="tile_profiles">Profil</string>
-    <string name="tile_smart_pixels">Piksel Cerdas</string>
-    <string name="tile_screen_record">Rekam Layar</string>
-    <string name="tile_screenshot">Tangkapan Layar</string>
-    <string name="tile_refresh_rate_lock">Refresh rate</string>
-    <!-- Icon Idle Opacity -->
-    <string name="icon_idle_opacity_title">Opasitas ikon saat tidak aktif</string>
-    <!-- Auto DND -->
-    <string name="auto_dnd_title">Mode Jangan Ganggu Otomatis</string>
-    <string name="auto_dnd_summary">Secara otomatis mengaktifkan mode Jangan Ganggu (DND) saat bermain game dan menonaktifkannya kembali setelah selesai</string>
-    <!-- Controller Mapper -->
-    <string name="mapper_press_button">Tekan tombol pada kontroler atau keyboard Anda\u2026</string>
-    <string name="mapper_add_point">Tambahkan titik ketuk</string>
-    <string name="mapper_delete_point">Hapus titik ketuk</string>
-    <string name="mapper_map_controls">Kontrol peta</string>
+    <string name="tile_mobile_data">Data seluler</string>
+    <string name="tile_touch_boost">Peningkatan sentuh</string>
+
     <!-- Content Descriptions (Accessibility) -->
     <string name="cd_reject">Tolak</string>
     <string name="cd_accept">Terima</string>
-    <string name="cd_caller_photo">Foto penelepon</string>
-    <string name="cd_dismiss">Abaikan</string>
+    <string name="cd_caller_photo">Foto pemanggil</string>
+    <string name="cd_dismiss">Tutup</string>
     <string name="cd_edit_tiles">Edit ubin</string>
     <string name="cd_collapse">Ciutkan</string>
-    <string name="cd_expand">Luaskan</string>
-    <!-- Game Optimization -->
-    <string name="game_optimization_title">Optimalisasi Peluncuran</string>
-    <string name="game_memory_management_title">Manajemen Memori Cerdas</string>
-    <string name="game_memory_management_summary">Secara otomatis menghapus aplikasi latar belakang saat meluncurkan game</string>
-    <string name="game_cache_management_title">Manajemen Cache</string>
-    <string name="game_cache_management_summary">Optimalkan cache game untuk waktu pemuatan yang lebih cepat</string>
-    <string name="game_memory_boosted">Memori ditingkatkan</string>
-    <!-- Game auto-detect -->
-    <string name="auto_game_detect_title">Deteksi game otomatis</string>
-    <string name="auto_game_detect_summary">Secara otomatis menambahkan aplikasi yang ditandai sebagai game oleh pengembangnya</string>
-    <!-- Pulse bass haptics -->
-    <string name="pulse_bass_haptics_disabled_title">Nonaktifkan denyut haptik bass</string>
-    <string name="pulse_bass_haptics_disabled_summary">Secara otomatis menonaktifkan denyut haptik bass jika diaktifkan</string>
+    <string name="cd_expand">Perluas</string>
 </resources>
